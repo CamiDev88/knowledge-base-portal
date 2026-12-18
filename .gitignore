@@ -1,8 +1,10 @@
 *.log
 .DS_Store
 .env
-.env.backup
-.env.production
+# Every variant, not a list of the ones we happened to think of: .env.local and
+# .env.testing are standard Laravel files and both hold real credentials.
+.env.*
+!.env.example
 .phpactor.json
 .phpunit.result.cache
 /.codex
