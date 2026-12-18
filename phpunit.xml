@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+>
+    <testsuites>
+        <testsuite name="Unit">
+            <directory>tests/Unit</directory>
+        </testsuite>
+        <testsuite name="Feature">
+            <directory>tests/Feature</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>app</directory>
+        </include>
+    </source>
+    <php>
+        <env name="APP_ENV" value="testing"/>
+        <!-- Throwaway key so the suite needs no .env and no setup step. It is
+             not a secret: it only encrypts cookies during an in-memory run. -->
+        <env name="APP_KEY" value="base64:Gt0rTHBJGk9Qv1FjJQ0e6xJ0aVnU0rJ3N0u5Yy1lQ2M="/>
+        <env name="APP_MAINTENANCE_DRIVER" value="file"/>
+        <env name="BCRYPT_ROUNDS" value="4"/>
+        <!-- The null broadcaster authorises every channel without ever asking a
+             policy, so a channel test against it would pass whatever the rules
+             said. Running the suite on the same broadcaster as production
+             removes that false green for every future channel too. Nothing
+             leaves the process: Reverb's driver signs authorisation responses
+             locally, and broadcasts are queued jobs the suite never runs. The
+             credentials below are local-only placeholders, and the host does
+             not resolve, so an accidental real broadcast fails loudly. -->
+        <env name="BROADCAST_CONNECTION" value="reverb"/>
+        <env name="REVERB_APP_ID" value="test-app-id"/>
+        <env name="REVERB_APP_KEY" value="test-app-key"/>
+        <env name="REVERB_APP_SECRET" value="test-app-secret"/>
+        <env name="REVERB_HOST" value="reverb.test"/>
+        <env name="REVERB_PORT" value="8081"/>
+        <env name="REVERB_SCHEME" value="http"/>
+        <env name="CACHE_STORE" value="array"/>
+        <!-- Failure-path tests call report() on purpose. Their output is kept,
+             but in storage/logs/testing.log rather than the laravel.log a human
+             reads to find out whether the application is healthy. -->
+        <env name="LOG_CHANNEL" value="testing"/>
+        <env name="DB_CONNECTION" value="sqlite"/>
+        <env name="DB_DATABASE" value=":memory:"/>
+        <env name="DB_URL" value=""/>
+        <env name="MAIL_MAILER" value="array"/>
+        <!-- Not "sync": running queued work inline would put the ingestion
+             watcher's upstream call back inside the upload request, which is
+             exactly the thing moving it to a worker removed. Jobs are queued
+             here and asserted, never executed by accident. -->
+        <env name="QUEUE_CONNECTION" value="database"/>
+        <env name="SESSION_DRIVER" value="array"/>
+        <env name="PULSE_ENABLED" value="false"/>
+        <env name="TELESCOPE_ENABLED" value="false"/>
+        <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <!-- No test or CI run ever reaches the real RAG API or a model
+             provider: the in-memory gateway is the only implementation bound
+             during the suite. -->
+        <env name="RAG_DRIVER" value="fake"/>
+        <env name="RAG_API_URL" value="http://rag-api.test"/>
+        <env name="RAG_API_KEY" value="test-key"/>
+    </php>
+</phpunit>

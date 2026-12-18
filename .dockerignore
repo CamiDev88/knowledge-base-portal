@@ -1,0 +1,21 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+node_modules
+vendor
+public/build
+public/hot
+# Built on the host with dev dependencies present, so the package manifest
+# would point the production image at providers it does not have.
+bootstrap/cache/*.php
+
+storage/logs/*
+storage/framework/cache/data/*
+storage/framework/sessions/*
+storage/framework/views/*
+database/database.sqlite
+.phpunit.result.cache
+.phpunit.cache
+README.md

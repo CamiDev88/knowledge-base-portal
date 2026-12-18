@@ -1,0 +1,21 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    level: 8
+
+    paths:
+        - app
+        - database
+        - routes
+        - scripts
+        - tests
+
+    excludePaths:
+        # Stock Laravel Breeze scaffolding, kept unmodified so it stays easy to
+        # diff against upstream. It reads $request->user() on routes the auth
+        # middleware already guarantees, which no type can express.
+        - app/Http/Controllers/Auth/*
+        - app/Http/Controllers/ProfileController.php
+        - app/Http/Requests/Auth/*
+        - app/Http/Requests/ProfileUpdateRequest.php

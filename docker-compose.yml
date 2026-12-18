@@ -1,0 +1,138 @@
+# Everything the portal needs, with nothing installed on the host.
+#
+#   docker compose up -d --build     start the portal on http://localhost:8080
+#   docker compose run --rm --build tools    run the full quality suite
+#
+# Five services: Postgres, the web server, the application, a queue worker that
+# follows document ingestion upstream, and the Reverb WebSocket server the
+# browser connects to for live updates.
+#
+# The portal needs a reachable RAG Document API; point RAG_API_URL at it in
+# .env. When that service runs in its own compose project on the same machine,
+# http://host.docker.internal:8000 reaches it.
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: portal
+      POSTGRES_USER: portal
+      POSTGRES_PASSWORD: portal
+    volumes:
+      - portal_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U portal']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      target: app
+    restart: unless-stopped
+    env_file:
+      - .env
+    depends_on:
+      db:
+        condition: service_healthy
+    # Lets RAG_API_URL reach a service running on the host, on Linux too.
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    # The entrypoint publishes public/ here on every start so nginx serves the
+    # compiled assets that match this image's manifest. Mounted away from
+    # /var/www/html/public on purpose: mounting over it would let a stale
+    # volume shadow the image's own files.
+    volumes:
+      - portal_public:/srv/public
+    # php-fpm answering means the entrypoint finished migrating, which is what
+    # the worker services below wait for.
+    healthcheck:
+      test: ['CMD-SHELL', 'php -r ''exit(@fsockopen("127.0.0.1", 9000) ? 0 : 1);''']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - '8080:80'
+    # Read-only: the app container owns this directory, nginx only serves it.
+    volumes:
+      - portal_public:/var/www/html/public:ro
+
+  # Follows document ingestion upstream and delivers the broadcasts. This is
+  # the only service that waits on the RAG API, which is the point: before it,
+  # a page render did that waiting.
+  queue:
+    build:
+      context: .
+      target: app
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: ['php', 'artisan', 'queue:work', '--max-time=3600']
+    depends_on:
+      app:
+        condition: service_healthy
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+
+  # The WebSocket server. The browser connects to it directly, so its port is
+  # published; one variable drives both sides to keep them in step.
+  #
+  # --port is passed explicitly rather than left to the package default, which
+  # is 8080: with REVERB_SERVER_PORT absent from .env the server would bind a
+  # port nothing is mapped to, and live updates would stop working with no
+  # error anywhere — the page would simply fall back to refreshing on load.
+  # Stating it here makes the default below the only one either side can use.
+  reverb:
+    build:
+      context: .
+      target: app
+    restart: unless-stopped
+    env_file:
+      - .env
+    command:
+      - php
+      - artisan
+      - reverb:start
+      - --host=0.0.0.0
+      - --port=${REVERB_SERVER_PORT:-8081}
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - '${REVERB_SERVER_PORT:-8081}:${REVERB_SERVER_PORT:-8081}'
+
+  # Tests, Pint, PHPStan and the contract check, with no PHP on the host:
+  #   docker compose run --rm --build tools                     full suite
+  #   docker compose run --rm --build tools php artisan test    just the tests
+  #
+  # Keep --build: this image carries a copy of the source, so without it
+  # Compose reuses the last image it built and runs an outdated suite that
+  # still reports success.
+  # The suite is self-contained (in-memory SQLite, fake RAG gateway), so this
+  # service needs neither .env nor the database.
+  tools:
+    build:
+      context: .
+      target: dev
+    profiles: ['tools']
+    command: >
+      sh -c "php scripts/generate-contract-dtos.php --check
+      && vendor/bin/pint --test
+      && vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+      && php artisan test"
+
+volumes:
+  portal_db_data:
+  # Shared document root: written by app, read by web. See docker/entrypoint.sh.
+  portal_public:

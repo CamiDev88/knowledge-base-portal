@@ -1,0 +1,150 @@
+# The whole system in one command: this portal plus the RAG Document API it
+# consumes, on one network, with nothing installed on the host.
+#
+#   cp .env.example .env
+#   docker compose -f docker-compose.yml -f docker-compose.stack.yml up -d --build
+#
+# This file is an override, not a second stack. It adds the upstream service
+# and repoints the portal at it; the five portal services keep the single
+# definition they have in docker-compose.yml, so nothing here can drift from
+# them. Both -f flags are needed every time — including for `down`, `logs` and
+# `ps`, because Compose only knows about the services in the files you hand it.
+#
+# `docker compose up` on its own still means "just the portal", talking to
+# whatever RAG_API_URL points at.
+#
+# Both services are built from source, so nothing has to be published anywhere
+# and no account is needed: clone the upstream repository next to this one and
+# the stack builds it.
+#
+#   git clone https://github.com/CamiDev88/rag-document-api
+#   git clone https://github.com/CamiDev88/knowledge-base-portal
+#   cd knowledge-base-portal
+#
+# RAG_API_CONTEXT overrides where it looks, for a different clone layout.
+
+services:
+  # The upstream service's own database: Postgres with the pgvector extension,
+  # which the portal's database neither has nor needs. Two services, two
+  # databases — the portal never reads this one.
+  rag-db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag
+      POSTGRES_DB: rag
+    volumes:
+      - rag_db_data:/var/lib/postgresql/data
+    # No published port on purpose: nothing outside this network has any
+    # business reaching it, and publishing 5432 would clash with the upstream
+    # repository's own compose project whenever both are running.
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U rag']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rag-api:
+    # Built from the clone next to this one — the same way the portal's own
+    # services are built, so a `git clone` of both repositories is the only
+    # prerequisite. That repository's CI also publishes this image to GHCR, but
+    # depending on a registry would make a fresh clone wait for a push to land
+    # and for the package to be public, which is not what portable means.
+    #
+    # `target: app` is not optional: the last stage of that Dockerfile is its
+    # test toolbox, whose command runs the suite instead of serving anything.
+    build:
+      context: ${RAG_API_CONTEXT:-../rag-document-api}
+      target: app
+    restart: unless-stopped
+    # Not `env_file: .env`. The portal's upstream settings are RAG_-prefixed so
+    # that one file can configure both services without name collisions, and
+    # this block is where that prefix is mapped onto the names the RAG API
+    # actually reads. It doubles as the list of what it reads.
+    environment:
+      DATABASE_URL: postgresql+asyncpg://rag:rag@rag-db:5432/rag
+      # One value, both sides: the portal sends it as X-API-Key and the API
+      # requires it, so they cannot drift apart. Empty on both disables auth,
+      # which is what makes the first run a single step.
+      API_KEY: ${RAG_API_KEY:-}
+      # "fake" needs no key and makes no network call: the default stack runs
+      # the entire upload → ask → citations flow with no account anywhere. See
+      # the README for switching these to real models.
+      LLM_PROVIDER: ${RAG_LLM_PROVIDER:-fake}
+      LLM_MODEL: ${RAG_LLM_MODEL:-gpt-4o-mini}
+      LLM_API_BASE: ${RAG_LLM_API_BASE:-}
+      LLM_API_KEY: ${RAG_LLM_API_KEY:-}
+      EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-fake}
+      EMBEDDING_MODEL: ${RAG_EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_BASE: ${RAG_EMBEDDING_API_BASE:-}
+      EMBEDDING_API_KEY: ${RAG_EMBEDDING_API_KEY:-}
+      # Must match the embedding model: it sizes a fixed-width vector column.
+      # Changing it once documents exist needs a migration upstream and every
+      # document re-ingested, so set it before the first upload.
+      EMBEDDING_DIMENSIONS: ${RAG_EMBEDDING_DIMENSIONS:-1536}
+      DEFAULT_TOP_K: ${RAG_DEFAULT_TOP_K:-5}
+    depends_on:
+      rag-db:
+        condition: service_healthy
+    # Published so the API can be used directly while the portal runs — its
+    # interactive docs are at http://localhost:8000/docs. The variable is for
+    # the one real conflict: the upstream repository's compose publishes 8000
+    # too, so stop that project or set RAG_API_PORT to run both.
+    ports:
+      - '${RAG_API_PORT:-8000}:8000'
+    # Lets RAG_EMBEDDING_API_BASE reach a model runtime on the host, on Linux
+    # too — e.g. http://host.docker.internal:11434 for a host Ollama.
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    # The image migrates its own schema before serving, so "healthy" means
+    # ready for an upload, which is what the portal below waits for.
+    healthcheck:
+      test: ['CMD', 'python', '-c', "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Optional, and the only way to run real models at no cost: a cloud provider
+  # with a free tier answers the questions while embeddings stay local. Groq
+  # has no embeddings endpoint, which is exactly the gap this fills.
+  #   docker compose -f docker-compose.yml -f docker-compose.stack.yml \
+  #     --profile local-models up -d
+  #   docker compose -f docker-compose.yml -f docker-compose.stack.yml \
+  #     exec ollama ollama pull nomic-embed-text
+  # Then set RAG_EMBEDDING_* in .env as the README describes. No published
+  # port: the model is pulled through `compose exec`, not from the host.
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    profiles: ['local-models']
+    volumes:
+      - rag_ollama_data:/root/.ollama
+
+  # `environment` takes precedence over `env_file`, so the portal reaches the
+  # upstream service by its compose service name here without anybody editing
+  # .env for it. RAG_API_URL in .env stays the address to use when the API runs
+  # somewhere else.
+  app:
+    environment:
+      RAG_API_URL: http://rag-api:8000
+    # Start order only, not a runtime dependency: the portal handles the API
+    # being unavailable (the watcher retries, and a failed call is reported
+    # rather than swallowed). This is so the first upload after `up` does not
+    # land while the upstream schema is still migrating.
+    depends_on:
+      rag-api:
+        condition: service_healthy
+
+  # The service that actually spends time upstream, so it needs the same two.
+  queue:
+    environment:
+      RAG_API_URL: http://rag-api:8000
+    depends_on:
+      rag-api:
+        condition: service_healthy
+
+volumes:
+  rag_db_data:
+  rag_ollama_data:

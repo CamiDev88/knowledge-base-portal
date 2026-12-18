@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+env:
+  PHP_VERSION: "8.4"
+
+jobs:
+  lint-and-analyse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          # curl and json are hard requirements of pusher/pusher-php-server,
+          # which Reverb depends on. They happen to be in setup-php's defaults;
+          # declaring them means the build does not quietly rely on that.
+          extensions: mbstring, pdo_sqlite, sqlite3, curl, json
+          coverage: none
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      - run: vendor/bin/pint --test
+      - run: vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          # curl and json are hard requirements of pusher/pusher-php-server,
+          # which Reverb depends on. They happen to be in setup-php's defaults;
+          # declaring them means the build does not quietly rely on that.
+          extensions: mbstring, pdo_sqlite, sqlite3, curl, json
+          coverage: none
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      # In-memory SQLite and the fake RAG gateway: no database service, no API
+      # key, and not a single call to a real model provider. Node is not needed
+      # either, because the suite renders views without compiled assets.
+      - run: php artisan test
+
+  rag-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          coverage: none
+      # The DTOs the portal parses the RAG API's responses with are generated,
+      # so a contract change that nobody regenerated fails the build here.
+      - name: Fail if the generated DTOs drifted from the vendored contract
+        run: php scripts/generate-contract-dtos.php --check
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Application image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: app
+          push: false
+      - name: Web server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: web
+          push: false
